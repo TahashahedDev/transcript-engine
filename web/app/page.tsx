@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,25 @@ import { ProfileSelect } from '@/components/ProfileSelect';
 import { UploadZone } from '@/components/UploadZone';
 import { checkSetup, uploadJob } from '@/lib/api';
 import type { SetupCheckResponse } from '@/lib/types';
+
+/**
+ * Bytes to megabytes for the "X of Y MB sent" upload readout.
+ *
+ * One decimal below 100 MB: rounding to whole megabytes made every small
+ * upload read "0 of 0 MB sent", which looks broken at exactly the moment the
+ * user is checking whether anything is happening at all.
+ */
+function formatMb(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return mb.toFixed(mb < 100 ? 1 : 0);
+}
+
+// Modes both ASR backends implement. Only used when /setup/check failed and we
+// therefore do not know which backend is running: the server resolves an
+// unrecognised mode with PIPELINE_MODES.get(mode, PIPELINE_MODES["balanced"]),
+// so offering a Whisper-only mode to a Parakeet server would let someone select
+// "High Accuracy" and silently receive Balanced instead.
+const SHARED_MODE_VALUES = new Set(['balanced', 'archive']);
 
 const TIMESTAMP_MODES = [
   { value: 'none', label: 'None' },
@@ -81,6 +100,11 @@ export default function HomePage() {
   const [timestamps, setTimestamps] = useState('none');
   const [mode, setMode] = useState('balanced');
   const [uploading, setUploading] = useState(false);
+  // null means "sending, but the browser cannot compute a total" — distinct
+  // from 0, which is a real "nothing sent yet".
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadedBytes, setUploadedBytes] = useState<number | null>(null);
+  const uploadAbort = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [setup, setSetup] = useState<SetupCheckResponse | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -101,7 +125,17 @@ export default function HomePage() {
   }, []);
 
   const isParakeet = setup?.asr_backend === 'parakeet';
-  const activeModes = isParakeet ? PARAKEET_MODES : WHISPER_MODES;
+  // When /setup/check has failed we don't know the real backend, so we cannot
+  // show Whisper's four modes as a "default" — Whisper-only values like `fast`
+  // or `high_accuracy` sent to a Parakeet server fall through
+  // PIPELINE_MODES.get(mode, PIPELINE_MODES["balanced"]) and silently run
+  // Balanced while the UI still shows the option the user actually clicked.
+  // Restrict to the modes both backends implement until we know for sure.
+  const activeModes = setupError
+    ? WHISPER_MODES.filter((m) => SHARED_MODE_VALUES.has(m.value))
+    : isParakeet
+      ? PARAKEET_MODES
+      : WHISPER_MODES;
   // The AI grammar pass is the only thing the top mode adds, and the backend
   // skips it silently when TE_AI_BASE_URL / TE_AI_MODEL are unset. Say so,
   // instead of offering a slower mode whose output is byte-identical.
@@ -131,12 +165,31 @@ export default function HomePage() {
     if (!file) return;
     setError(null);
     setUploading(true);
+    setUploadPct(0);
+    setUploadedBytes(0);
+    const controller = new AbortController();
+    uploadAbort.current = controller;
     try {
-      const { job_id } = await uploadJob(file, profile, timestamps, false, mode);
+      const { job_id } = await uploadJob(file, profile, timestamps, false, mode, {
+        signal: controller.signal,
+        onProgress: (pct, loaded) => {
+          setUploadPct(pct);
+          setUploadedBytes(loaded);
+        },
+      });
       router.push(`/jobs/${job_id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed');
+      // A cancellation is a deliberate user action, not a failure to report.
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError(null);
+      } else {
+        setError(err instanceof Error ? err.message : 'Upload failed');
+      }
       setUploading(false);
+      setUploadPct(null);
+      setUploadedBytes(null);
+    } finally {
+      uploadAbort.current = null;
     }
   }
 
@@ -306,10 +359,56 @@ export default function HomePage() {
                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                     </svg>
-                    Uploading…
+                    {uploadPct === null
+                      ? 'Uploading…'
+                      : uploadPct < 1
+                        ? `Uploading… ${Math.round(uploadPct * 100)}%`
+                        : 'Preparing job…'}
                   </span>
                 ) : 'Transcribe'}
               </Button>
+
+              {/*
+                A real percentage, not a fake one: it comes from the browser's
+                own upload progress events. Once the bytes are sent the server
+                still has to store the file and create the job, so the label
+                switches to "Preparing job…" instead of sitting at 100%.
+              */}
+              {uploading && (
+                <div className="mt-3">
+                  <div
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200"
+                    role="progressbar"
+                    aria-label="Upload progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={uploadPct === null ? undefined : Math.round(uploadPct * 100)}
+                  >
+                    <div
+                      className={`h-full bg-indigo-600 transition-[width] duration-200 ${uploadPct === null ? 'w-1/3 animate-pulse' : ''}`}
+                      style={uploadPct === null ? undefined : { width: `${uploadPct * 100}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500">
+                    <span>
+                      {uploadPct !== null && uploadedBytes !== null
+                        ? `${formatMb(uploadedBytes)} of ${formatMb(file?.size ?? 0)} MB sent`
+                        : 'Sending your recording to the server…'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => uploadAbort.current?.abort()}
+                      className="cursor-pointer underline-offset-2 hover:text-slate-700 hover:underline"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Transcription starts after the upload finishes — you&rsquo;ll be taken to a live
+                    progress page.
+                  </p>
+                </div>
+              )}
             </form>
           </Card>
 

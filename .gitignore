@@ -70,3 +70,14 @@ Thumbs.db
 *.swp
 .idea/
 .vscode/
+
+# Benchmark inputs and outputs. Meeting audio is confidential and public
+# datasets usually forbid redistribution; scores are machine-specific.
+# Ignore the *contents* rather than the directories, so the folder structure
+# still survives a fresh clone via each .gitkeep.
+/benchmarks/audio/*
+/benchmarks/references/*
+/benchmarks/results/*
+!/benchmarks/audio/.gitkeep
+!/benchmarks/references/.gitkeep
+!/benchmarks/results/.gitkeep

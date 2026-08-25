@@ -410,6 +410,16 @@ def _write_processing_report(
     temp_validation: dict[str, Any],
     error: str | None,
 ) -> None:
+    # Real-time factor: processing seconds per second of audio. Lower is
+    # better; 0.25 means a one-hour recording took fifteen minutes. This is the
+    # only speed number that stays comparable across recordings of different
+    # lengths, so it — not raw elapsed time — is what benchmarks should quote.
+    #
+    # Deliberately excludes upload: `total_s` measures the pipeline only, and
+    # upload time depends on the user's network rather than on this machine.
+    # It is reported separately as `upload_s`.
+    rtf = round(total_s / audio_duration_s, 4) if audio_duration_s > 0 else None
+
     data = {
         "job_id": job_id,
         "audio_file": audio_filename,
@@ -417,6 +427,9 @@ def _write_processing_report(
         "started_at": started_at,
         "completed_at": completed_at,
         "total_s": round(total_s, 2),
+        "rtf": rtf,
+        # Inverse of RTF, for readability: "processed 6.1x faster than realtime".
+        "x_realtime": round(1 / rtf, 2) if rtf else None,
         "status": status,
         "upload_s": round(upload_s, 2),
         "stages": stage_report,
