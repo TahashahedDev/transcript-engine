@@ -13,7 +13,7 @@ logger = get_logger(__name__)
 _registry: dict[str, type[Processor]] = {}
 
 
-def register(cls: type[Processor]) -> type[Processor]:
+def register[P: Processor](cls: type[P]) -> type[P]:
     """
     Class decorator that registers a Processor by its name attribute.
 
@@ -21,6 +21,12 @@ def register(cls: type[Processor]) -> type[Processor]:
     class MyProcessor:
         name = "my_processor"
         ...
+
+    Generic over the concrete subclass (not just `type[Processor]`) so the
+    decorator is type-preserving: without this, every decorated class's
+    static type widened to the base Processor protocol, which erased its
+    own __init__ signature and made type checkers believe e.g.
+    TranscriptIntelligenceProcessor(conf_threshold) took zero arguments.
     """
     _registry[cls.name] = cls
     logger.debug(f"Registered processor: {cls.name}")
