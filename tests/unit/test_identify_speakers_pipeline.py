@@ -248,3 +248,108 @@ def test_confirmation_status_is_preserved_through_a_voice_only_update(tmp_path: 
     reloaded = store.load(profile.profile_id)
     assert reloaded is not None
     assert reloaded.confirmation_status == confirmation_status
+
+
+def test_same_meeting_contamination_a_bootstrapped_profile_does_not_capture_speaker_b(tmp_path: Path):
+    """
+    Highest-priority correctness case: Speaker A introduces themselves as
+    Neel and bootstraps a brand-new profile mid-loop (from zero prior
+    profiles). Speaker B, later in the SAME transcript/SAME job, is a
+    genuinely different voice with no introduction of their own.
+
+    `known_profiles` inside identify_speakers() is a single mutable list
+    that gains Neel's freshly-bootstrapped profile the moment Speaker A is
+    processed — so by the time Speaker B is evaluated, that profile is
+    already visible to match against. This test proves that visibility
+    alone is not enough to misattribute B: two orthogonal (maximally
+    different) embeddings must never score above the medium threshold
+    against each other, so B must stay Unknown regardless of processing
+    order within the job.
+    """
+    transcript = Transcript(
+        audio_path=Path("audio.wav"),
+        duration=20.0,
+        language="en",
+        segments=(
+            _segment("SPEAKER_00", "Hi everyone, I'm Neel.", 0.0, 5.0),
+            _segment("SPEAKER_01", "Thanks for having me, let's get into it.", 5.0, 10.0),
+        ),
+    )
+    diarization = _diarization_segments(
+        ("SPEAKER_00", 0.0, 5.0),
+        ("SPEAKER_01", 5.0, 10.0),
+    )
+    # Orthogonal embeddings: by construction the most dissimilar two unit
+    # vectors can be (cosine similarity 0), modeling "clearly different voice".
+    extractor = FakeExtractor(
+        {
+            "SPEAKER_00": _unit([1.0, 0.0, 0.0]),
+            "SPEAKER_01": _unit([0.0, 1.0, 0.0]),
+        }
+    )
+    store = SpeakerProfileStore(directory=tmp_path)
+
+    updated, results = identify_speakers(
+        transcript, Path("audio.wav"), diarization, extractor, store, job_id="job-1"
+    )
+
+    assert updated.speakers.get("SPEAKER_00") == "Neel"
+    assert "SPEAKER_01" not in updated.speakers  # never became Neel
+
+    by_speaker = {r.speaker_id: r for r in results}
+    assert by_speaker["SPEAKER_00"].confidence == "high"
+    assert by_speaker["SPEAKER_01"].confidence == "unknown"
+    assert by_speaker["SPEAKER_01"].display_name is None
+
+    # And the Neel profile itself must only ever have gained A's embedding.
+    saved = store.load_all()
+    assert len(saved) == 1
+    assert saved[0].display_name == "Neel"
+    assert saved[0].sample_count == 1
+
+
+def test_same_meeting_near_threshold_impostor_does_not_contaminate_fresh_profile(tmp_path: Path):
+    """
+    Stricter variant of the contamination test: Speaker B's voice is not
+    orthogonal but sits just below the medium threshold against the profile
+    Speaker A just bootstrapped in the same job — the adversarial case where
+    a same-job match is closest to actually happening. B must still resolve
+    to unknown, and the profile must still gain only A's embedding.
+    """
+    from transcript_engine.identity.matcher import MEDIUM_SIMILARITY_THRESHOLD, cosine_similarity
+
+    # A 2D vector at the origin direction; B constructed at an angle whose
+    # cosine similarity to A is deliberately just under the medium threshold.
+    theta = np.arccos(MEDIUM_SIMILARITY_THRESHOLD - 0.05)
+    a_vec = np.array([1.0, 0.0])
+    b_vec = np.array([np.cos(theta), np.sin(theta)])
+    assert cosine_similarity(a_vec, b_vec) < MEDIUM_SIMILARITY_THRESHOLD  # sanity: below threshold
+
+    transcript = Transcript(
+        audio_path=Path("audio.wav"),
+        duration=20.0,
+        language="en",
+        segments=(
+            _segment("SPEAKER_00", "I'm Neel.", 0.0, 5.0),
+            _segment("SPEAKER_01", "Good to be here.", 5.0, 10.0),
+        ),
+    )
+    diarization = _diarization_segments(
+        ("SPEAKER_00", 0.0, 5.0),
+        ("SPEAKER_01", 5.0, 10.0),
+    )
+    extractor = FakeExtractor({"SPEAKER_00": a_vec, "SPEAKER_01": b_vec})
+    store = SpeakerProfileStore(directory=tmp_path)
+
+    updated, results = identify_speakers(
+        transcript, Path("audio.wav"), diarization, extractor, store, job_id="job-1"
+    )
+
+    assert updated.speakers.get("SPEAKER_00") == "Neel"
+    assert "SPEAKER_01" not in updated.speakers
+
+    by_speaker = {r.speaker_id: r for r in results}
+    assert by_speaker["SPEAKER_01"].confidence == "unknown"
+
+    saved = store.load_all()
+    assert saved[0].sample_count == 1
