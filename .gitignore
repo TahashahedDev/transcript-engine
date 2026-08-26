@@ -49,6 +49,10 @@ temp/
 logs/
 *.log
 
+# Speaker identification profile store — voice embeddings are biometric-like
+# identity data (transcript_engine/identity/store.py), never source.
+/data/speaker_profiles/
+
 # ── Model caches / large binaries ────────────────────────────────────────────
 # Models are downloaded on demand into ~/.cache/transcript_engine by default;
 # these patterns guard against a cache ever being redirected into the repo.
