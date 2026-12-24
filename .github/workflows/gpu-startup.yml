@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install pytest 'pydantic>=2.7,<3' loguru PyYAML ruff
+        run: python -m pip install pytest pytest-asyncio 'pydantic>=2.7,<3' loguru PyYAML ruff
       - name: Check startup scripts
         run: |
           bash -n start.sh
