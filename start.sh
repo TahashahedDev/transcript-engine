@@ -85,28 +85,9 @@ fi
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 # ── Preflight ─────────────────────────────────────────────────────────────────
-# preflight_check.py validates a GPU production box: CUDA, NeMo, drivers. Those
-# are the right blockers on a rented GPU host, where starting with a broken CUDA
-# install just fails later and wastes paid time.
-#
-# On a machine with no NVIDIA GPU at all there is nothing to fix — the app runs
-# on CPU via the Whisper backend, which is the normal local-development path. So
-# the same failures are advisory there; treating them as fatal made the
-# documented macOS quick start impossible without --skip-preflight.
 if [ "$SKIP_PREFLIGHT" -eq 0 ] && [ -f scripts/preflight_check.py ]; then
   info "Running preflight checks..."
-  if "$PYTHON_BIN" scripts/preflight_check.py; then
-    :
-  elif command -v nvidia-smi >/dev/null 2>&1; then
-    echo ""
-    die "Preflight failed on a GPU machine. Fix the items above, or re-run with --skip-preflight to start anyway."
-  else
-    echo ""
-    warn "No NVIDIA GPU detected — the GPU checks above do not apply here."
-    warn "Starting in CPU mode. Transcription will work but will be much slower,"
-    warn "and the Parakeet backend is unavailable (it requires CUDA)."
-    echo ""
-  fi
+  "$PYTHON_BIN" scripts/preflight_check.py || die "Preflight failed. See the blockers above."
 fi
 
 # ── Frontend build (auto) ─────────────────────────────────────────────────────

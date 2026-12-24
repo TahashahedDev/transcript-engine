@@ -225,7 +225,7 @@ if [ "$CUDA_AVAILABLE" = "yes" ]; then
     pass "NeMo: $NEMO_VER"
   else
     warnc "NeMo install failed — Parakeet ASR unavailable, Whisper fallback still works"
-    warnc "Retry: pip install 'nemo_toolkit[asr]>=1.23.0'"
+    warnc "Review the dependency conflict above before retrying the NVIDIA extra."
   fi
 else
   warnc "Skipping NeMo (no GPU detected) — using Whisper backend"
@@ -288,7 +288,7 @@ pass "npm packages installed: $(ls node_modules | wc -l | tr -d ' ') packages"
 # NEXT_PUBLIC_API_URL is baked into the JS bundle at build time.
 # If it is still localhost, remote browsers will call their own localhost
 # instead of this server, and every API request will fail.
-NEXT_PUBLIC_VALUE=$(grep "^NEXT_PUBLIC_API_URL=" "$SCRIPT_DIR/web/.env.local" 2>/dev/null | cut -d= -f2-)
+NEXT_PUBLIC_VALUE=$(grep "^NEXT_PUBLIC_API_URL=" "$SCRIPT_DIR/web/.env.local" 2>/dev/null | cut -d= -f2- || true)
 if echo "${NEXT_PUBLIC_VALUE}" | grep -qE "localhost|127\.0\.0\.1"; then
   echo ""
   echo -e "${RED}${BOLD}  !! DEPLOYMENT WARNING !!${NC}"
@@ -331,8 +331,12 @@ fi
 step "10/10  Validation"
 
 info "Running preflight checks..."
-python scripts/preflight_check.py
-PREFLIGHT_EXIT=$?
+PREFLIGHT_EXIT=0
+if [ "$CUDA_AVAILABLE" = "yes" ]; then
+  python scripts/preflight_check.py --require-cuda || PREFLIGHT_EXIT=$?
+else
+  python scripts/preflight_check.py || PREFLIGHT_EXIT=$?
+fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""

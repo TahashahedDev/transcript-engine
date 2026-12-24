@@ -39,14 +39,14 @@ def _fake_torch(monkeypatch: pytest.MonkeyPatch, arch_list: list[str]) -> None:
 
 class TestParseArch:
     def test_parses_cubin_entry(self) -> None:
-        assert _parse_arch("sm_86") == ("sm", 86)
+        assert _parse_arch("sm_86") == ("sm", 86, "")
 
     def test_parses_ptx_entry(self) -> None:
-        assert _parse_arch("compute_90") == ("compute", 90)
+        assert _parse_arch("compute_90") == ("compute", 90, "")
 
     def test_parses_suffixed_arch(self) -> None:
         """Hopper ships arch-specific variants like sm_90a."""
-        assert _parse_arch("sm_90a") == ("sm", 90)
+        assert _parse_arch("sm_90a") == ("sm", 90, "a")
 
     def test_ignores_unknown_entry(self) -> None:
         assert _parse_arch("nonsense") is None
@@ -56,6 +56,26 @@ class TestGpuCompatibility:
     def test_exact_arch_match_is_compatible(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _fake_torch(monkeypatch, ["sm_80", "sm_86", "sm_90"])
         assert check_gpu_compatibility(_gpu((8, 6), "RTX 3060 Ti")) is None
+
+    def test_cubin_supports_higher_minor_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fake_torch(monkeypatch, ["sm_86"])
+        assert check_gpu_compatibility(_gpu((8, 7))) is None
+        assert check_gpu_compatibility(_gpu((8, 0))) is not None
+        assert check_gpu_compatibility(_gpu((9, 0))) is not None
+
+    @pytest.mark.parametrize("target", ["sm_90a", "compute_90a"])
+    def test_arch_specific_targets_only_match_exact_capability(
+        self, monkeypatch: pytest.MonkeyPatch, target: str
+    ) -> None:
+        _fake_torch(monkeypatch, [target])
+        assert check_gpu_compatibility(_gpu((9, 0))) is None
+        assert check_gpu_compatibility(_gpu((9, 1))) is not None
+        assert check_gpu_compatibility(_gpu((12, 0))) is not None
+
+    def test_family_ptx_stays_within_family(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _fake_torch(monkeypatch, ["compute_120f"])
+        assert check_gpu_compatibility(_gpu((12, 1))) is None
+        assert check_gpu_compatibility(_gpu((13, 0))) is not None
 
     def test_newer_gpu_than_build_is_rejected_with_actionable_message(
         self, monkeypatch: pytest.MonkeyPatch
