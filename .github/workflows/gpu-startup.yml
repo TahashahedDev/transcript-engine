@@ -1,0 +1,30 @@
+name: GPU startup checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  startup:
+    name: GPU compatibility and startup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install pytest 'pydantic>=2.7,<3' loguru PyYAML ruff
+      - name: Check startup scripts
+        run: |
+          bash -n start.sh
+          bash -n setup_gpu.sh
+          bash -n setup_server.sh
+          python -m ruff check scripts/preflight_check.py transcript_engine/gpu/hardware.py tests/unit/test_gpu_hardware.py tests/unit/test_preflight_gpu.py
+      - name: Test GPU compatibility and backend selection with mocks
+        run: python -m pytest -q tests/unit/test_gpu_hardware.py tests/unit/test_preflight_gpu.py

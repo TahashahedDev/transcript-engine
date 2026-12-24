@@ -15,6 +15,7 @@ Design principles:
 from __future__ import annotations
 
 import os
+import re
 import threading
 from dataclasses import dataclass
 
@@ -101,21 +102,13 @@ class GpuInfo:
         return self.compute_capability[0] * 10 + self.compute_capability[1]
 
 
-def _parse_arch(entry: str) -> tuple[str, int] | None:
-    """
-    Parse one torch.cuda.get_arch_list() entry.
-
-    Entries look like "sm_86" (native cubin) or "compute_86" (PTX, JIT-able
-    onto newer devices). Suffixed variants such as "sm_90a" exist; the trailing
-    letter denotes an architecture-specific feature set, and the numeric part
-    is what matters for compatibility.
-    """
-    for prefix in ("sm_", "compute_"):
-        if entry.startswith(prefix):
-            digits = "".join(c for c in entry[len(prefix):] if c.isdigit())
-            if digits:
-                return prefix.rstrip("_"), int(digits)
-    return None
+def _parse_arch(entry: str) -> tuple[str, int, str] | None:
+    """Parse a CUDA target, preserving architecture and family restrictions."""
+    match = re.fullmatch(r"(sm|compute)_([0-9]{2,})([af]?)", entry)
+    if match is None:
+        return None
+    kind, version, suffix = match.groups()
+    return kind, int(version), suffix
 
 
 def check_gpu_compatibility(gpu: GpuInfo) -> str | None:
@@ -133,9 +126,9 @@ def check_gpu_compatibility(gpu: GpuInfo) -> str | None:
     brand-new card (e.g. Blackwell / sm_120) paired with an older wheel.
 
     Compatible when either:
-      - the device's exact SM version is in the build's cubin list, or
-      - the build ships PTX (compute_XX) at or below the device version, which
-        the driver JIT-compiles forward onto newer hardware.
+      - the build ships compatible native code for the same major SM, or
+      - the build ships compatible PTX that the driver can JIT-compile.
+    Architecture-specific targets require an exact capability match.
     """
     try:
         import torch
@@ -148,26 +141,36 @@ def check_gpu_compatibility(gpu: GpuInfo) -> str | None:
     if not arch_list:
         return None
 
-    cubin: list[int] = []
-    ptx: list[int] = []
+    device_sm = gpu.sm_version
+    ptx: list[str] = []
+    parsed_any = False
     for entry in arch_list:
         parsed = _parse_arch(entry)
         if parsed is None:
             continue
-        kind, version = parsed
-        (cubin if kind == "sm" else ptx).append(version)
+        parsed_any = True
+        kind, version, suffix = parsed
+        if suffix == "a":
+            compatible = version == device_sm
+        elif kind == "sm" or suffix == "f":
+            compatible = version // 10 == device_sm // 10 and version <= device_sm
+        else:
+            compatible = version <= device_sm
+        if compatible:
+            if kind == "sm":
+                return None
+            ptx.append(entry)
 
-    device_sm = gpu.sm_version
-    if device_sm in cubin:
-        return None
-    if any(p <= device_sm for p in ptx):
+    if ptx:
         # Forward-compatible via PTX JIT: works, but the first launch pays a
         # one-off compile and performance may trail a native build.
         logger.warning(
             "[GPU] %s (sm_%d) has no native kernels in this PyTorch build; "
-            "running via PTX JIT from compute_%d. Expect a slower first launch.",
-            gpu.name, device_sm, max(p for p in ptx if p <= device_sm),
+            "running via PTX JIT (%s). Expect a slower first launch.",
+            gpu.name, device_sm, ", ".join(ptx),
         )
+        return None
+    if not parsed_any:
         return None
 
     return (

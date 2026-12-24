@@ -178,8 +178,7 @@ bash start_server.sh
 Run: `apt-get install -y software-properties-common && add-apt-repository ppa:deadsnakes/ppa && apt-get install -y python3.12 python3.12-venv`
 
 **`torch.cuda.is_available()` returns False**  
-PyTorch CUDA tag does not match driver version. Re-run setup (it auto-detects) or:  
-`pip install torch --index-url https://download.pytorch.org/whl/cu124`
+Run `python scripts/preflight_check.py --require-cuda` in the server environment to check that PyTorch can execute a CUDA kernel. Check the NVIDIA driver, GPU access, and installed PyTorch build before retrying setup. On macOS, use `TE_ASR_BACKEND=whisper` for the CPU-compatible path.
 
 **Frontend shows "Cannot reach the transcription server"**  
 Check in this order:

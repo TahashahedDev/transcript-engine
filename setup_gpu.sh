@@ -185,17 +185,14 @@ info "Installing transcript-engine base dependencies..."
 pip install -e "." --quiet 2>&1 | tail -3
 
 info "Installing NeMo (nemo_toolkit[asr]) — this may take 5-10 min..."
-# NeMo has known version sensitivity. Install separately with verbose output
-# so failures are visible, and allow continued operation if NeMo fails
-# (Whisper backend still works).
+# Keep the optional install separate so the Whisper backend remains available if it fails.
 if pip install "nemo_toolkit[asr]>=1.23.0" --quiet 2>&1 | tail -5; then
   # Verify NeMo actually works
-  NEMO_CHECK=$(python -c "
+  if NEMO_CHECK=$(python -c "
 import nemo
 from nemo.collections.asr.models import EncDecRNNTBPEModel
 print(f'nemo_toolkit {nemo.__version__}')
-" 2>&1)
-  if echo "$NEMO_CHECK" | grep -q "nemo_toolkit"; then
+" 2>&1); then
     pass "NeMo: $NEMO_CHECK"
   else
     warnc "NeMo import check failed: $NEMO_CHECK"
@@ -203,7 +200,7 @@ print(f'nemo_toolkit {nemo.__version__}')
   fi
 else
   warnc "NeMo install failed (pip returned non-zero)"
-  warnc "Try manually: pip install 'nemo_toolkit[asr]>=1.23.0'"
+  warnc "Review the dependency conflict above before retrying the NVIDIA extra."
   warnc "Parakeet ASR will not be available. Whisper backend still works."
 fi
 
@@ -298,7 +295,7 @@ step "9/9  Final Validation"
 
 info "Running preflight checks..."
 PREFLIGHT_EXIT=0
-python scripts/preflight_check.py || PREFLIGHT_EXIT=$?
+python scripts/preflight_check.py --require-cuda || PREFLIGHT_EXIT=$?
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
-Preflight check for Vast.ai GPU production run.
+Preflight checks for the configured backend.
 
 Run BEFORE starting the API server and submitting any job:
     python scripts/preflight_check.py
 
-Exits 0 and prints READY FOR GPU TRANSCRIPTION if all checks pass.
+Use --require-cuda to validate an NVIDIA deployment independently of ASR selection.
+Exits 0 if all required checks pass.
 Exits 1 and prints exactly how to fix each failure.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -95,23 +97,26 @@ def check_nvidia() -> None:
         for line in out.splitlines()[:1]:
             ok("nvidia-smi", line.strip())
     else:
-        fail("nvidia-smi not found or failed",
-             "Rent a GPU instance with NVIDIA drivers pre-installed")
+        warn("nvidia-smi not found or failed", "Check the NVIDIA driver and container GPU access")
 
 
-def check_cuda() -> None:
+def check_cuda(required: bool) -> None:
     section("PyTorch / CUDA")
     try:
         import torch
         ok("PyTorch installed", torch.__version__)
 
         if not torch.cuda.is_available():
-            fail("CUDA not available (torch.cuda.is_available() = False)",
-                 "pip install torch --index-url https://download.pytorch.org/whl/cu124")
+            if required:
+                fail("CUDA unavailable in this PyTorch environment",
+                     "Use an NVIDIA host with compatible drivers and a CUDA PyTorch build (see DEPLOYMENT.md)")
+            else:
+                ok("CUDA unavailable; Whisper can use CPU")
             return
 
-        dev_name = torch.cuda.get_device_name(0)
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
+        index = torch.cuda.current_device()
+        dev_name = torch.cuda.get_device_name(index)
+        vram_gb = torch.cuda.get_device_properties(index).total_memory / 1e9
         ok("CUDA available", f"{dev_name} — {vram_gb:.1f} GB VRAM")
 
         if vram_gb < 16:
@@ -130,9 +135,9 @@ def check_cuda() -> None:
             fail(f"CUDA kernel test failed: {exc}",
                  "Reinstall CUDA-compatible PyTorch matching your driver version")
 
-    except ImportError:
-        fail("PyTorch not installed",
-             "pip install torch --index-url https://download.pytorch.org/whl/cu124")
+    except Exception as exc:
+        fail(f"PyTorch / CUDA check failed: {exc}",
+             "Check your PyTorch installation and NVIDIA driver (see DEPLOYMENT.md)")
 
 
 def check_nemo() -> None:
@@ -148,7 +153,7 @@ def check_nemo() -> None:
     try:
         from nemo.collections.asr.models import EncDecRNNTBPEModel  # noqa: F401
         ok("EncDecRNNTBPEModel importable")
-    except ImportError as exc:
+    except Exception as exc:
         fail(f"EncDecRNNTBPEModel import failed: {exc}",
              'pip install ".[nvidia]"')
         return
@@ -219,8 +224,7 @@ def check_hf_token() -> None:
     section("HuggingFace Token")
     token = os.environ.get("TE_HF_TOKEN") or os.environ.get("HF_TOKEN", "")
     if not token or token in ("hf_your_token_here", ""):
-        fail("TE_HF_TOKEN not set",
-             "Edit .env and set TE_HF_TOKEN=hf_... (get one at huggingface.co/settings/tokens)")
+        warn("TE_HF_TOKEN not set", "Gated diarization models require a Hugging Face token")
         return
     ok("TE_HF_TOKEN is set", f"{token[:8]}...")
 
@@ -233,8 +237,8 @@ def check_hf_token() -> None:
     except Exception as exc:
         msg = str(exc)
         if "401" in msg or "invalid" in msg.lower():
-            fail("HF token is invalid or expired",
-                 "Generate a new token at huggingface.co/settings/tokens and update .env")
+            warn("HF token is invalid or expired",
+                 "Update .env with a valid token to use gated diarization models")
         else:
             warn(f"Could not validate HF token: {msg}",
                  "Check internet connection; token may still be valid")
@@ -248,40 +252,11 @@ def check_ffmpeg() -> None:
              "apt-get install -y ffmpeg")
         return
     rc, out = _run(["ffmpeg", "-version"])
+    if rc != 0:
+        fail("ffmpeg failed to run", "Check the FFmpeg installation on this host")
+        return
     ver = out.splitlines()[0] if out else "unknown"
     ok("ffmpeg installed", ver[:60])
-
-
-def check_env_vars() -> None:
-    section("Environment Variables")
-    asr_backend = os.environ.get("TE_ASR_BACKEND", "")
-    if asr_backend.lower() == "parakeet":
-        ok("TE_ASR_BACKEND=parakeet")
-    elif asr_backend == "":
-        fail("TE_ASR_BACKEND not set",
-             "Add  TE_ASR_BACKEND=parakeet  to .env")
-    else:
-        warn(f"TE_ASR_BACKEND={asr_backend!r}",
-             "Expected 'parakeet' for GPU deployment")
-
-    allow_origins = os.environ.get("TE_API_ALLOW_ALL_ORIGINS", "")
-    if allow_origins in ("1", "true", "yes"):
-        ok("TE_API_ALLOW_ALL_ORIGINS=1 (remote access enabled)")
-    else:
-        warn("TE_API_ALLOW_ALL_ORIGINS not set",
-             "Add  TE_API_ALLOW_ALL_ORIGINS=1  to .env to allow browser access")
-
-    api_host = os.environ.get("TE_API_HOST", "")
-    if api_host in ("", "0.0.0.0"):
-        ok("TE_API_HOST=0.0.0.0 (default)")
-    else:
-        warn(f"TE_API_HOST={api_host!r}", "Expected 0.0.0.0 for remote access on Vast.ai")
-
-    model_override = os.environ.get("TE_PARAKEET_MODEL", "")
-    if model_override:
-        ok("TE_PARAKEET_MODEL", model_override)
-    else:
-        ok("TE_PARAKEET_MODEL (default)", "nvidia/parakeet-tdt-0.6b-v2")
 
 
 def check_dirs() -> None:
@@ -318,30 +293,24 @@ def check_dirs() -> None:
         warn(f"Could not check disk space: {exc}")
 
 
-def check_transcript_engine() -> None:
+def check_transcript_engine() -> tuple[str, bool] | None:
     section("Transcript Engine Package")
     try:
         import transcript_engine  # noqa: F401
         ok("transcript_engine importable")
     except ImportError as exc:
         fail(f"transcript_engine not installed: {exc}",
-             'pip install -e ".[nvidia]"')
-        return
-
-    try:
-        from transcript_engine.transcription.parakeet_engine import ParakeetEngine  # noqa: F401
-        ok("ParakeetEngine importable")
-    except ImportError as exc:
-        fail(f"ParakeetEngine import failed: {exc}",
-             'pip install -e ".[nvidia]"')
+             'pip install -e "."')
+        return None
 
     try:
         from transcript_engine.config.settings import Settings
         s = Settings()
         ok("Settings loadable", f"cache_dir={s.models_cache_dir}")
-    except Exception as exc:
-        fail(f"Settings failed to load: {exc}",
-             "Check .env for syntax errors")
+        return s.pipeline.transcription.device, s.pipeline.diarization.enabled
+    except Exception:
+        fail("Settings failed to load", "Check .env for invalid or missing configuration")
+        return None
 
 
 def check_api_deps() -> None:
@@ -376,22 +345,34 @@ def check_internet(required: bool = False) -> None:
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def main() -> int:
-    print(f"\n{BOLD}Transcript Engine — Production Preflight Check{RESET}")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-cuda", action="store_true", help="Require a working CUDA runtime")
+    args = parser.parse_args(argv)
+    _failures.clear()
+    _warnings.clear()
+    print(f"\n{BOLD}Transcript Engine — Preflight Check{RESET}")
     print("=" * 52)
 
     _load_env()
 
     check_python()
-    check_nvidia()
-    check_cuda()
-    check_nemo()
-    check_pyannote()
-    check_hf_token()
+    config = check_transcript_engine()
+    backend = os.environ.get("TE_ASR_BACKEND", "whisper").lower()
+    ok("ASR backend", "Parakeet" if backend == "parakeet" else "WhisperX")
+    device, diarization = config if config is not None else ("auto", False)
+    requires_cuda = args.require_cuda or backend == "parakeet" or device == "cuda"
+    if requires_cuda:
+        check_nvidia()
+    if requires_cuda or device == "auto":
+        check_cuda(required=requires_cuda)
+    if backend == "parakeet":
+        check_nemo()
+    if diarization:
+        check_pyannote()
+        check_hf_token()
     check_ffmpeg()
-    check_env_vars()
     check_dirs()
-    check_transcript_engine()
     check_api_deps()
     check_internet()
 
@@ -414,7 +395,7 @@ def main() -> int:
                 print(f"       {note}")
         print()
 
-    print(f"\n{BOLD}\033[32mREADY FOR GPU TRANSCRIPTION{RESET}\n")
+    print(f"\n{BOLD}\033[32mPREFLIGHT PASSED{RESET}\n")
     return 0
 
 
